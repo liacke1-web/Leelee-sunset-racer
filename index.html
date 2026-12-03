@@ -1,0 +1,265 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Sunset Racer</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+  html,body{width:100%;height:100%;background:#0a0416;overflow:hidden;font-family:'Courier New',monospace;color:#ffd1a8}
+  #game{position:fixed;inset:0;display:flex;flex-direction:column}
+  canvas{display:block;width:100%;flex:1;image-rendering:pixelated;background:#1a0a2e}
+  #hud{position:absolute;top:10px;left:0;right:0;display:flex;justify-content:space-between;padding:0 16px;font-size:14px;letter-spacing:2px;text-shadow:0 0 6px #ff6b35;pointer-events:none;z-index:2}
+  #controls{display:flex;justify-content:space-between;padding:18px 28px;background:#0a0416;border-top:3px solid #ff6b35;gap:20px}
+  .btn{flex:1;max-width:140px;height:70px;background:linear-gradient(180deg,#3a1a5c,#1a0a2e);border:3px solid #ff6b35;border-radius:14px;color:#ffd1a8;font-family:inherit;font-size:28px;font-weight:bold;box-shadow:0 4px 0 #8b2d5c,inset 0 0 12px rgba(255,107,53,.3);cursor:pointer;transition:transform .05s,box-shadow .05s}
+  .btn:active{transform:translateY(3px);box-shadow:0 1px 0 #8b2d5c,inset 0 0 12px rgba(255,107,53,.5)}
+  #overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(10,4,22,.85);z-index:3;text-align:center;padding:20px}
+  #overlay.hidden{display:none}
+  #overlay h1{font-size:34px;color:#ff6b35;text-shadow:0 0 12px #ff6b35,0 0 24px #b24592;letter-spacing:4px;margin-bottom:14px}
+  #overlay p{font-size:14px;margin:6px 0;color:#ffd1a8}
+  #overlay button{margin-top:22px;padding:14px 34px;background:#ff6b35;border:3px solid #ffd1a8;border-radius:10px;color:#1a0a2e;font-family:inherit;font-size:18px;font-weight:bold;letter-spacing:2px;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="game">
+  <canvas id="c"></canvas>
+  <div id="hud"><span id="score">SCORE 0</span><span id="best">BEST 0</span></div>
+  <div id="controls">
+    <button class="btn" id="left">◀</button>
+    <button class="btn" id="right">▶</button>
+  </div>
+  <div id="overlay">
+    <h1>SUNSET RACER</h1>
+    <p>DODGE THE TRAFFIC</p>
+    <p>◀ LEFT LANE &nbsp;&nbsp; RIGHT LANE ▶</p>
+    <button id="start">START</button>
+  </div>
+</div>
+<script>
+const cvs=document.getElementById('c'),ctx=cvs.getContext('2d');
+const scoreEl=document.getElementById('score'),bestEl=document.getElementById('best');
+const overlay=document.getElementById('overlay'),startBtn=document.getElementById('start');
+const leftBtn=document.getElementById('left'),rightBtn=document.getElementById('right');
+
+let W=0,H=0;
+function resize(){
+  const r=cvs.getBoundingClientRect();
+  cvs.width=r.width;cvs.height=r.height;
+  W=cvs.width;H=cvs.height;
+}
+window.addEventListener('resize',resize);resize();
+
+let best=parseInt(localStorage.getItem('sr_best')||'0',10);
+bestEl.textContent='BEST '+best;
+
+const state={running:false,lane:1,targetLane:1,laneAnim:1,speed:0,distance:0,obstacles:[],stripeOffset:0,sunPulse:0};
+
+function reset(){
+  state.running=true;state.lane=1;state.targetLane=1;state.laneAnim=1;
+  state.speed=320;state.distance=0;state.obstacles=[];state.stripeOffset=0;
+}
+
+function switchLane(d){
+  if(!state.running)return;
+  state.targetLane=Math.max(0,Math.min(2,state.targetLane+d));
+}
+
+leftBtn.addEventListener('click',()=>switchLane(-1));
+rightBtn.addEventListener('click',()=>switchLane(1));
+window.addEventListener('keydown',e=>{
+  if(e.key==='ArrowLeft'||e.key==='a')switchLane(-1);
+  if(e.key==='ArrowRight'||e.key==='d')switchLane(1);
+});
+startBtn.addEventListener('click',()=>{overlay.classList.add('hidden');reset();});
+
+function laneX(lane,y){
+  // perspective: road narrows toward horizon
+  const horizon=H*0.42;
+  const t=(y-horizon)/(H-horizon); // 0 at horizon, 1 at bottom
+  const roadTopW=W*0.18,roadBotW=W*0.95;
+  const roadW=roadTopW+(roadBotW-roadTopW)*t;
+  const cx=W/2;
+  const laneW=roadW/3;
+  return cx+(lane-1)*laneW;
+}
+function laneWidthAt(y){
+  const horizon=H*0.42;
+  const t=(y-horizon)/(H-horizon);
+  const roadTopW=W*0.18,roadBotW=W*0.95;
+  return (roadTopW+(roadBotW-roadTopW)*t)/3;
+}
+
+function drawSky(){
+  const g=ctx.createLinearGradient(0,0,0,H*0.42);
+  g.addColorStop(0,'#1a0a2e');
+  g.addColorStop(0.4,'#4a1259');
+  g.addColorStop(0.75,'#b24592');
+  g.addColorStop(1,'#ff6b35');
+  ctx.fillStyle=g;ctx.fillRect(0,0,W,H*0.42);
+  // sun
+  const sunY=H*0.42-H*0.08;
+  const sunR=Math.min(W,H)*0.11;
+  const sg=ctx.createRadialGradient(W/2,sunY,sunR*0.2,W/2,sunY,sunR);
+  sg.addColorStop(0,'#fff2a8');sg.addColorStop(0.5,'#ffb347');sg.addColorStop(1,'#ff4e8a');
+  ctx.fillStyle=sg;ctx.beginPath();ctx.arc(W/2,sunY,sunR,0,Math.PI*2);ctx.fill();
+  // sun bands
+  ctx.fillStyle='#1a0a2e';
+  for(let i=0;i<5;i++){
+    const by=sunY-sunR*0.3+i*(sunR*0.22);
+    ctx.fillRect(W/2-sunR,by,sunR*2,sunR*0.08);
+  }
+  // distant mountains
+  ctx.fillStyle='#2a0a3e';
+  ctx.beginPath();ctx.moveTo(0,H*0.42);
+  for(let x=0;x<=W;x+=W/12){
+    ctx.lineTo(x,H*0.42-20-Math.sin(x*0.01)*22-((x/W)%0.3)*30);
+  }
+  ctx.lineTo(W,H*0.42);ctx.closePath();ctx.fill();
+}
+
+function drawGround(){
+  const horizon=H*0.42;
+  const g=ctx.createLinearGradient(0,horizon,0,H);
+  g.addColorStop(0,'#2a0a3e');g.addColorStop(1,'#0a0416');
+  ctx.fillStyle=g;ctx.fillRect(0,horizon,W,H-horizon);
+  // grid lines (perspective)
+  ctx.strokeStyle='rgba(255,78,138,0.5)';ctx.lineWidth=1;
+  for(let i=0;i<14;i++){
+    const t=((i+ (state.stripeOffset%1))/14);
+    const y=horizon+Math.pow(t,2)*(H-horizon);
+    ctx.globalAlpha=Math.min(1,t*2);
+    ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();
+  }
+  ctx.globalAlpha=1;
+}
+
+function drawRoad(){
+  const horizon=H*0.42;
+  ctx.fillStyle='#1a0a1e';
+  ctx.beginPath();
+  ctx.moveTo(laneX(-0.05,horizon),horizon);
+  ctx.lineTo(laneX(2.05,horizon),horizon);
+  ctx.lineTo(laneX(2.05,H),H);
+  ctx.lineTo(laneX(-0.05,H),H);
+  ctx.closePath();ctx.fill();
+  // edges
+  ctx.strokeStyle='#ff6b35';ctx.lineWidth=3;
+  ctx.beginPath();ctx.moveTo(laneX(-0.05,horizon),horizon);ctx.lineTo(laneX(-0.05,H),H);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(laneX(2.05,horizon),horizon);ctx.lineTo(laneX(2.05,H),H);ctx.stroke();
+  // dashed lane dividers with perspective
+  for(let d=0;d<2;d++){
+    const laneBoundary=d; // between lane d and d+1 -> position d+0.5 in lane units? use 0 and 1 in lane boundary
+    // we want boundaries at lane positions 0.5-1 and ... actually lanes are 0,1,2; boundaries at -0.5+1=0.5 and 1.5 if lane 1 is center. lanes index 0..2 centers; boundaries at 0.5 and 1.5 in lane-index space -> but laneX uses lane index as center position
+  }
+  // divider lines at lane index 0.5 and 1.5
+  for(const bl of [0.5,1.5]){
+    for(let i=0;i<20;i++){
+      const t=((i+(state.stripeOffset%1))/20);
+      const y1=horizon+Math.pow(t,2)*(H-horizon);
+      const y2=horizon+Math.pow(Math.min(1,t+0.025),2)*(H-horizon);
+      ctx.strokeStyle='#ffd1a8';ctx.lineWidth=Math.max(1,t*5);
+      ctx.beginPath();ctx.moveTo(laneX(bl,y1),y1);ctx.lineTo(laneX(bl,y2),y2);ctx.stroke();
+    }
+  }
+}
+
+function drawCar(x,y,w,h,color,accent){
+  // simple 80s car - top-down-ish 3rd person
+  ctx.fillStyle=color;
+  ctx.fillRect(x-w/2,y-h,w,h);
+  // roof
+  ctx.fillStyle=accent;
+  ctx.fillRect(x-w*0.35,y-h*0.75,w*0.7,h*0.4);
+  // windshield
+  ctx.fillStyle='#2a0a3e';
+  ctx.fillRect(x-w*0.3,y-h*0.7,w*0.6,h*0.2);
+  // headlights/taillights
+  ctx.fillStyle='#ff2d6f';
+  ctx.fillRect(x-w*0.45,y-h*0.08,w*0.15,h*0.08);
+  ctx.fillRect(x+w*0.3,y-h*0.08,w*0.15,h*0.08);
+  // wheels
+  ctx.fillStyle='#000';
+  ctx.fillRect(x-w*0.52,y-h*0.85,w*0.08,h*0.3);
+  ctx.fillRect(x+w*0.44,y-h*0.85,w*0.08,h*0.3);
+  ctx.fillRect(x-w*0.52,y-h*0.25,w*0.08,h*0.3);
+  ctx.fillRect(x+w*0.44,y-h*0.25,w*0.08,h*0.3);
+}
+
+function drawPlayer(){
+  const y=H*0.9;
+  const w=laneWidthAt(y)*0.6;
+  const h=w*1.3;
+  const x=laneX(state.laneAnim,y);
+  // glow
+  ctx.shadowColor='#ff6b35';ctx.shadowBlur=20;
+  drawCar(x,y,w,h,'#ff2d6f','#ffd1a8');
+  ctx.shadowBlur=0;
+}
+
+function spawnObstacle(){
+  const lane=Math.floor(Math.random()*3);
+  state.obstacles.push({lane,z:0}); // z: 0 at horizon, 1 at player
+}
+
+function drawObstacles(){
+  const horizon=H*0.42;
+  for(const o of state.obstacles){
+    const y=horizon+Math.pow(o.z,2)*(H-horizon);
+    const w=laneWidthAt(y)*0.6;
+    const h=w*1.3;
+    const x=laneX(o.lane,y);
+    const colors=[['#4ad9ff','#ffd1a8'],['#9d4edd','#ffd1a8'],['#52b788','#ffd1a8']];
+    const c=colors[(o.lane+Math.floor(o.spawnId||0))%3];
+    drawCar(x,y,w,h,c[0],c[1]);
+  }
+}
+
+let lastT=0,spawnTimer=0;
+function loop(t){
+  const dt=Math.min(0.05,(t-lastT)/1000||0);lastT=t;
+  ctx.clearRect(0,0,W,H);
+  drawSky();drawGround();drawRoad();
+
+  if(state.running){
+    // smooth lane
+    state.laneAnim+=(state.targetLane-state.laneAnim)*Math.min(1,dt*12);
+    state.speed+=dt*4; // accelerate slowly
+    state.distance+=state.speed*dt;
+    state.stripeOffset+=dt*state.speed*0.015;
+
+    spawnTimer-=dt;
+    const spawnRate=Math.max(0.55,1.4-state.speed/600);
+    if(spawnTimer<=0){spawnObstacle();spawnTimer=spawnRate;}
+
+    for(const o of state.obstacles){
+      o.z+=dt*(0.35+state.speed/1200);
+    }
+    // collision when z near 1 and same lane
+    for(const o of state.obstacles){
+      if(o.z>0.88 && o.z<1.02 && o.lane===Math.round(state.laneAnim)){
+        gameOver();break;
+      }
+    }
+    state.obstacles=state.obstacles.filter(o=>o.z<1.15);
+
+    scoreEl.textContent='SCORE '+Math.floor(state.distance/10);
+  }
+  drawObstacles();
+  drawPlayer();
+  requestAnimationFrame(loop);
+}
+
+function gameOver(){
+  state.running=false;
+  const s=Math.floor(state.distance/10);
+  if(s>best){best=s;localStorage.setItem('sr_best',best);bestEl.textContent='BEST '+best;}
+  overlay.querySelector('h1').textContent='CRASHED';
+  overlay.querySelector('p').innerHTML='SCORE '+s+'<br>BEST '+best;
+  startBtn.textContent='RETRY';
+  overlay.classList.remove('hidden');
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+  </html>
